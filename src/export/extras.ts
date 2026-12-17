@@ -1,11 +1,11 @@
 // PDF, image pack and project-file exports, plus project import.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from 'fflate';
 import type { ImageRef, Page, Project, Settings } from '../types';
-import { VARIANTS, currentRevision, defaultSettings, emptyHotspots, emptySticky } from '../types';
+import { FONTS, VARIANTS, currentRevision, defaultSettings, emptyHotspots, emptySticky } from '../types';
 import { processImage } from '../lib/pipeline';
 import { db } from '../lib/db';
 import { importImage } from '../lib/image';
-import { uid, uniqueSlug } from '../lib/util';
+import { safeUrl, sha256, uid, uniqueSlug } from '../lib/util';
 import { mimeOf, type Progress } from './build';
 
 const PDF_MAX = 14400; // PDF page size limit in points
@@ -34,7 +34,7 @@ export async function buildPdf(p: Project, progress: Progress = () => {}): Promi
     else doc.addPage([pw, ph], orient);
     doc.addImage(bytes, 'JPEG', 0, 0, pw, ph, undefined, 'NONE');
     for (const hs of pg.hotspots[variant]) {
-      const opts = hs.target.kind === 'url' ? { url: hs.target.url } : { pageNumber: pageNo.get(hs.target.pageId) };
+      const opts = hs.target.kind === 'url' ? { url: safeUrl(hs.target.url) ?? '' } : { pageNumber: pageNo.get(hs.target.pageId) };
       if (('url' in opts && opts.url) || ('pageNumber' in opts && opts.pageNumber)) doc.link(hs.x * pw, hs.y * ph, hs.w * pw, hs.h * ph, opts);
     }
     (doc as unknown as { outline: { add: (parent: null, title: string, o: { pageNumber: number }) => void } }).outline.add(null, pg.name, { pageNumber: i + 1 });
@@ -103,29 +103,90 @@ export async function exportProjectFile(p: Project): Promise<Uint8Array> {
   return zipSync(files);
 }
 
-const merge = <T extends object>(base: T, over: unknown): T => {
-  if (!over || typeof over !== 'object') return base;
-  const out = { ...base } as Record<string, unknown>;
-  for (const [k, v] of Object.entries(over)) {
-    const b = (base as Record<string, unknown>)[k];
-    out[k] = b && typeof b === 'object' && !Array.isArray(b) ? merge(b as object, v) : v;
-  }
-  return out as T;
-};
+// Everything below validates project data at the import boundary: values end up inside
+// generated HTML, CSS and PHP, so a hostile project file must not be able to inject code.
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const HEX = /^#[0-9a-f]{6}$/i;
+const str = (v: unknown, max = 2000) => (typeof v === 'string' ? v.slice(0, max) : '');
+const bool = (v: unknown, d: boolean) => (typeof v === 'boolean' ? v : d);
+const num = (v: unknown, d: number, lo: number, hi: number) => (typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : d);
+const hex = (v: unknown, d: string) => (typeof v === 'string' && HEX.test(v) ? v : d);
+const oneOf = <T extends string>(v: unknown, allowed: readonly T[], d: T): T => (allowed.includes(v as T) ? (v as T) : d);
+const id = (v: unknown) => (typeof v === 'string' && /^[\w-]{1,64}$/.test(v) ? v : uid());
 
-/** Fill any fields an older project file lacks. */
-export function normalizeProject(p: Project): Project {
+function cleanSettings(s: any): Settings {
+  const d = defaultSettings();
+  const c = s?.colors ?? {}, m = s?.menu ?? {}, o = s?.output ?? {};
   return {
-    ...p,
-    settings: merge(defaultSettings(), p.settings),
-    pages: p.pages.map((pg) => ({
-      ...pg,
-      alt: pg.alt ?? '',
-      group: pg.group ?? '',
-      hidden: !!pg.hidden,
-      hotspots: merge(emptyHotspots(), pg.hotspots),
-      sticky: merge(emptySticky(), pg.sticky),
-    })),
+    font: FONTS.includes(s?.font) ? s.font : d.font,
+    colors: { primary: hex(c.primary, d.colors.primary), secondary: hex(c.secondary, d.colors.secondary), bg: hex(c.bg, d.colors.bg), menuText: hex(c.menuText, d.colors.menuText) },
+    menu: {
+      position: oneOf(m.position, ['floating', 'top', 'bottom', 'side'], d.menu.position),
+      style: oneOf(m.style, ['pills', 'underline', 'buttons'], d.menu.style),
+      fontSize: num(m.fontSize, d.menu.fontSize, 8, 32),
+      glass: bool(m.glass, d.menu.glass), autoHide: bool(m.autoHide, d.menu.autoHide), backToTop: bool(m.backToTop, d.menu.backToTop),
+      pager: bool(m.pager, d.menu.pager), keyboard: bool(m.keyboard, d.menu.keyboard), hideChrome: bool(m.hideChrome, d.menu.hideChrome),
+    },
+    output: {
+      format: oneOf(o.format, ['webp', 'jpeg', 'png'], d.output.format),
+      quality: num(o.quality, d.output.quality, 1, 100),
+      maxWidth: num(o.maxWidth, d.output.maxWidth, 0, 20000),
+      tileHeight: num(o.tileHeight, d.output.tileHeight, 0, 20000),
+      retina: bool(o.retina, d.output.retina), fullWidth: bool(o.fullWidth, d.output.fullWidth),
+      transition: oneOf(o.transition, ['none', 'fade', 'slide'], d.output.transition),
+      hotspotHints: bool(o.hotspotHints, d.output.hotspotHints), revisionBadge: bool(o.revisionBadge, d.output.revisionBadge),
+      noindex: bool(o.noindex, d.output.noindex),
+      host: oneOf(o.host, ['cloudflare', 'netlify', 'vercel', 'apache', 'nginx', 'all'], d.output.host),
+      password: str(o.password, 200),
+      cover: bool(o.cover, d.output.cover), coverAsLanding: bool(o.coverAsLanding, d.output.coverAsLanding),
+    },
+  };
+}
+
+function cleanRef(r: any): ImageRef | undefined {
+  if (!r || typeof r.hash !== 'string' || !/^[0-9a-f]{16}$/.test(r.hash)) return undefined;
+  return {
+    hash: r.hash, name: str(r.name, 300), type: /^image\/[a-z0-9+.-]+$/.test(r.type) ? r.type : 'image/png',
+    size: num(r.size, 0, 0, 1e10), w: num(r.w, 1, 1, 1e5), h: num(r.h, 1, 1, 1e6), bg: hex(r.bg, '#ffffff'),
+  };
+}
+
+function cleanPage(pg: any, taken: string[]): Page {
+  const name = str(pg?.name, 200) || 'Page';
+  const revisions = (Array.isArray(pg?.revisions) ? pg.revisions : []).map((r: any) => {
+    const images: Page['revisions'][number]['images'] = {};
+    for (const v of VARIANTS) { const ref = cleanRef(r?.images?.[v]); if (ref) images[v] = ref; }
+    return { id: id(r?.id), createdAt: num(r?.createdAt, Date.now(), 0, 1e14), note: str(r?.note, 500), images };
+  });
+  if (!revisions.length) revisions.push({ id: uid(), createdAt: Date.now(), note: '', images: {} });
+  const hotspots = emptyHotspots();
+  const sticky = emptySticky();
+  for (const v of VARIANTS) {
+    for (const h of Array.isArray(pg?.hotspots?.[v]) ? pg.hotspots[v] : []) {
+      const t = h?.target;
+      const target = t?.kind === 'page' ? { kind: 'page' as const, pageId: id(t.pageId) } : { kind: 'url' as const, url: str(t?.url, 2000) };
+      hotspots[v].push({ id: id(h?.id), x: num(h?.x, 0, 0, 1), y: num(h?.y, 0, 0, 1), w: num(h?.w, 0.1, 0, 1), h: num(h?.h, 0.05, 0, 1), target });
+    }
+    sticky[v] = { top: num(pg?.sticky?.[v]?.top, 0, 0, 1e6), bottom: num(pg?.sticky?.[v]?.bottom, 0, 0, 1e6) };
+  }
+  const slug = uniqueSlug(str(pg?.slug, 100) || name, taken);
+  taken.push(slug);
+  const rid = revisions.some((r: { id: string }) => r.id === pg?.currentRevisionId) ? pg.currentRevisionId : revisions[revisions.length - 1].id;
+  return {
+    id: id(pg?.id), name, slug, title: str(pg?.title, 300), metaDesc: str(pg?.metaDesc, 500), alt: str(pg?.alt, 500), group: str(pg?.group, 100),
+    isHome: bool(pg?.isHome, false), hidden: bool(pg?.hidden, false), revisions, currentRevisionId: rid, hotspots, sticky,
+  };
+}
+
+/** Validate a stored or imported project and fill in fields older files lack. */
+export function normalizeProject(p: any): Project {
+  const taken: string[] = [];
+  const now = Date.now();
+  return {
+    id: id(p?.id), name: str(p?.name, 300) || 'Untitled presentation', client: str(p?.client, 300), designer: str(p?.designer, 300),
+    createdAt: num(p?.createdAt, now, 0, 1e14), updatedAt: num(p?.updatedAt, now, 0, 1e14), archived: bool(p?.archived, false),
+    logo: cleanRef(p?.logo) ?? null, settings: cleanSettings(p?.settings),
+    pages: (Array.isArray(p?.pages) ? p.pages : []).map((pg: any) => cleanPage(pg, taken)),
   };
 }
 
@@ -175,12 +236,19 @@ export async function importProjectFile(file: File): Promise<Project> {
   if (bytes[0] === 0x7b) return fromLegacy(JSON.parse(strFromU8(bytes)));
   const z = unzipSync(bytes);
   if (!z['project.json']) throw new Error('This file is not a Template Creator project. Choose a .dtc file or an old config .json.');
-  const p = normalizeProject(JSON.parse(strFromU8(z['project.json'])) as Project);
+  const p = normalizeProject(JSON.parse(strFromU8(z['project.json'])));
   const refs = [p.logo, ...p.pages.flatMap((pg) => pg.revisions.flatMap((r) => Object.values(r.images)))].filter(Boolean) as ImageRef[];
+  const remap = new Map<string, string>();
   for (const r of refs) {
+    if (remap.has(r.hash)) continue;
     const data = z[`images/${r.hash}`];
-    if (data) await db.putBlob(r.hash, new Blob([data as BlobPart], { type: r.type }));
+    if (!data) continue;
+    // Store under the real content hash so a crafted file cannot replace other projects' images.
+    const real = (await sha256(data as BufferSource)).slice(0, 16);
+    remap.set(r.hash, real);
+    if (!(await db.getBlob(real))) await db.putBlob(real, new Blob([data as BlobPart], { type: r.type }));
   }
+  for (const r of refs) r.hash = remap.get(r.hash) ?? r.hash;
   const now = Date.now();
   return { ...p, id: uid(), updatedAt: now };
 }

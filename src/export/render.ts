@@ -1,7 +1,7 @@
 // Generates the client-facing presentation: HTML, CSS and JS as strings.
 import type { Hotspot, HotspotTarget, Page, Project, Settings, Sticky, Variant } from '../types';
 import { VARIANTS } from '../types';
-import { esc, formatDate } from '../lib/util';
+import { esc, formatDate, safeUrl } from '../lib/util';
 import { assignRanges, placeHotspot, regions } from './layout';
 
 export interface TileOut { src: string; y: number; h: number }
@@ -34,7 +34,10 @@ const hrefOf = (s: Site, po: PageOut) => (s.mode === 'spa' ? `#/${po.page.slug}`
 const overviewHref = (s: Site) => (s.overviewFile ? (s.mode === 'spa' ? `#/${OVERVIEW}` : s.overviewFile) : null);
 
 function targetHref(s: Site, t: HotspotTarget): { href: string; external: boolean; label: string } | null {
-  if (t.kind === 'url') return t.url ? { href: t.url, external: true, label: t.url } : null;
+  if (t.kind === 'url') {
+    const href = safeUrl(t.url);
+    return href ? { href, external: true, label: href } : null;
+  }
   const po = s.pages.find((p) => p.page.id === t.pageId);
   return po ? { href: hrefOf(s, po), external: false, label: `Go to ${po.page.name}` } : null;
 }
@@ -68,7 +71,7 @@ function variantHtml(s: Site, po: PageOut, v: VariantOut, cls: string, eager: bo
       return `<div class="rg${pin}" style="aspect-ratio:${v.w}/${r.h}">${imgs}${spots[i].join('')}</div>`;
     })
     .join('\n');
-  return `<div class="vr ${cls}" style="background:${v.bg}"><div class="frame"${dw ? ` style="max-width:${dw}px"` : ''}>\n${body}\n</div></div>`;
+  return `<div class="vr ${cls}" style="background:${esc(v.bg)}"><div class="frame"${dw ? ` style="max-width:${dw}px"` : ''}>\n${body}\n</div></div>`;
 }
 
 function pageBody(s: Site, po: PageOut, eager: boolean) {
@@ -190,6 +193,7 @@ export interface Assets {
 export function renderMultiPage(s: Site, a: Assets): Record<string, string> {
   const files: Record<string, string> = {};
   const php = s.mode === 'php';
+  if (php && s.pages.some((po) => !/^[a-z0-9-]+$/.test(po.page.slug))) throw new Error('A page file name has characters PHP cannot use. Rename it with letters, numbers and dashes.');
   const active: Active = php
     ? (key) => `<?= $page === '${key}' ? ' aria-current="page"' : '' ?>`
     : () => '';

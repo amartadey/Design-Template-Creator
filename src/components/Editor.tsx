@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useProject, useStore, type CanvasMode } from '../store';
 import type { Variant } from '../types';
-import { buildPreview } from '../export/build';
+import { buildPreviewPage } from '../export/build';
 import { Button, Icon, IconButton, Segmented, toggleTheme, cx } from './ui';
 import { PageList } from './PageList';
 import { Canvas } from './Canvas';
@@ -25,7 +25,7 @@ const MODES: { value: CanvasMode; label: string; title: string }[] = [
 export async function openPreviewTab() {
   const p = useStore.getState().projects.find((x) => x.id === useStore.getState().currentId);
   if (!p) return;
-  const html = await buildPreview(p);
+  const html = await buildPreviewPage(p);
   window.open(URL.createObjectURL(new Blob([html], { type: 'text/html' })), '_blank');
 }
 

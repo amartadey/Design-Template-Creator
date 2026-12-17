@@ -46,15 +46,19 @@ function Preview() {
   const { device, pageId, set } = useStore();
   const [ref, size] = useSize<HTMLDivElement>();
   const frame = useRef<HTMLIFrameElement>(null);
-  const [html, setHtml] = useState('');
+  const [preview, setPreview] = useState<{ html: string; blobs: Record<string, Blob> }>({ html: '', blobs: {} });
   const shown = useRef<string | null>(null);
 
   useEffect(() => {
-    const t = setTimeout(() => buildPreview(project).then(setHtml), 250);
+    const t = setTimeout(() => buildPreview(project).then(setPreview), 250);
     return () => clearTimeout(t);
   }, [project]);
 
   const slugOf = (id: string | null) => project.pages.find((p) => p.id === id)?.slug;
+  const onLoad = () => {
+    frame.current?.contentWindow?.postMessage({ dtcBlobs: preview.blobs }, '*');
+    goto();
+  };
   const goto = () => {
     const slug = slugOf(useStore.getState().pageId);
     if (slug) frame.current?.contentWindow?.postMessage({ dtcGo: slug }, '*');
@@ -82,7 +86,7 @@ function Preview() {
         <Empty text="Your presentation preview appears here once you add a page." />
       ) : (
         <div className="absolute top-6 left-1/2 origin-top overflow-hidden rounded-md bg-white shadow-[0_2px_24px_rgb(0_0_0/0.18)]" style={{ width: w, height: (size.h - 48) / scale, transform: `translateX(-50%) scale(${scale})` }}>
-          <iframe ref={frame} title="Presentation preview" srcDoc={html} onLoad={goto} className="size-full border-0" />
+          <iframe ref={frame} title="Presentation preview" sandbox="allow-scripts" srcDoc={preview.html} onLoad={onLoad} className="size-full border-0" />
         </div>
       )}
       <p className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 text-xs text-muted">{w}px wide{scale < 1 && `, shown at ${Math.round(scale * 100)}%`}</p>

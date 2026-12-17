@@ -79,3 +79,13 @@ export function timeAgo(t: number) {
   if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
   return formatDate(t);
 }
+
+/** Only web, mail and phone links may leave a presentation; anything else (javascript:, data:) is dropped. */
+export function safeUrl(u: string): string | null {
+  try {
+    const url = new URL(u.trim());
+    return ['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}

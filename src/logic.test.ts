@@ -46,3 +46,21 @@ describe('layout', () => {
     expect([...assignRanges(['mobile'])]).toEqual([['mobile', ['d', 't', 'm']]]);
   });
 });
+
+describe('import validation', async () => {
+  const { normalizeProject } = await import('./export/extras');
+  const { safeUrl } = await import('./lib/util');
+  it('neutralises hostile project values', () => {
+    const p = normalizeProject({
+      settings: { colors: { primary: 'red;}</style><script>x()</script>' }, font: "x');}", menu: { position: 'evil' } },
+      pages: [{ name: 'A', slug: "a'; system('id'); '", revisions: [{ id: 'r', images: { desktop: { hash: '../../x', w: 1, h: 1 } } }], hotspots: { desktop: [{ target: { kind: 'url', url: 'javascript:alert(1)' } }] } }],
+    });
+    expect(p.settings.colors.primary).toBe('#347419');
+    expect(p.settings.font).toBe('Geist');
+    expect(p.settings.menu.position).toBe('floating');
+    expect(p.pages[0].slug).toMatch(/^[a-z0-9-]+$/);
+    expect(p.pages[0].revisions[0].images.desktop).toBeUndefined();
+    expect(safeUrl('javascript:alert(1)')).toBeNull();
+    expect(safeUrl('https://example.com')).toBe('https://example.com/');
+  });
+});

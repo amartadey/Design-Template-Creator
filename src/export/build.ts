@@ -2,7 +2,7 @@ import { strToU8 } from 'fflate';
 import type { ImageRef, Page, Project, Variant } from '../types';
 import { VARIANTS, currentRevision, revisionNumber } from '../types';
 import { processImage } from '../lib/pipeline';
-import { cachedUrl, blobUrl, db } from '../lib/db';
+import { db } from '../lib/db';
 import { sha256 } from '../lib/util';
 import { computeCuts } from './layout';
 import type { Mode, PageOut, Site, VariantOut } from './render';
@@ -53,33 +53,48 @@ function variantShell(pg: Page, v: Variant, ref: ImageRef): VariantOut {
   return { w: ref.w, h: ref.h, bg: ref.bg, tiles: [], sticky: pg.sticky[v], hotspots: pg.hotspots[v] };
 }
 
-/** Fast in-memory build for the editor preview: original images via blob URLs, one tile each. */
-export async function buildPreview(p: Project): Promise<string> {
+/**
+ * Fast in-memory build for the editor preview: original images, one tile each.
+ * Images are referenced as `data-dtc="<hash>"`; the sandboxed preview frame receives the
+ * blobs by postMessage (see PREVIEW_LOADER) because it cannot read the app's blob URLs.
+ */
+export async function buildPreview(p: Project): Promise<{ html: string; blobs: Record<string, Blob> }> {
   const hashes = new Set<string>();
   for (const pg of p.pages) for (const r of Object.values(currentRevision(pg)?.images ?? {})) if (r) hashes.add(r.hash);
   if (p.logo) hashes.add(p.logo.hash);
-  await Promise.all([...hashes].map(blobUrl));
+  const blobs: Record<string, Blob> = {};
+  await Promise.all([...hashes].map(async (h) => { const b = await db.getBlob(h); if (b) blobs[h] = b; }));
+  const ph = (h: string) => `dtc:${h}`;
   const { files, overview } = fileNames(p, 'html');
   const pages: PageOut[] = p.pages.map((pg) => {
     const rev = currentRevision(pg);
     const variants: PageOut['variants'] = {};
     for (const v of VARIANTS) {
       const ref = rev?.images[v];
-      const src = ref && cachedUrl(ref.hash);
-      if (ref && src) variants[v] = { ...variantShell(pg, v, ref), tiles: [{ src, y: 0, h: ref.h }] };
+      if (ref && blobs[ref.hash]) variants[v] = { ...variantShell(pg, v, ref), tiles: [{ src: ph(ref.hash), y: 0, h: ref.h }] };
     }
     const t = thumbSource(pg);
     return {
-      page: pg, file: files.get(pg.id)!, variants, thumb: t && cachedUrl(t.hash),
+      page: pg, file: files.get(pg.id)!, variants, thumb: t && ph(t.hash),
       rev: revisionNumber(pg), updatedAt: rev?.createdAt ?? p.updatedAt, note: rev?.note ?? '',
     };
   });
-  const site: Site = { project: p, pages, mode: 'spa', overviewFile: overview, logo: p.logo ? cachedUrl(p.logo.hash) : undefined };
+  const site: Site = { project: p, pages, mode: 'spa', overviewFile: overview, logo: p.logo ? ph(p.logo.hash) : undefined };
   // Password gate stays off in the editor preview.
-  return renderSinglePage(site, {
+  const html = renderSinglePage(site, {
     css: `<style>${siteCss(p.settings)}</style>`,
-    js: `<script>${siteJs(siteJsConfig(site))}</script>`,
-  });
+    js: `<script>${PREVIEW_LOADER}</script><script>${siteJs(siteJsConfig(site))}</script>`,
+  }).replace(/(src|href)="dtc:([0-9a-f]+)"/g, 'data-dtc="$2" data-attr="$1"');
+  return { html, blobs };
+}
+
+const PREVIEW_LOADER = `addEventListener('message',function(e){var b=e.data&&e.data.dtcBlobs;if(!b)return;document.querySelectorAll('[data-dtc]').forEach(function(el){var x=b[el.getAttribute('data-dtc')];if(x)el.setAttribute(el.getAttribute('data-attr'),URL.createObjectURL(x))})})`;
+
+/** Preview as a standalone page with real blob URLs, for opening in a new tab. */
+export async function buildPreviewPage(p: Project): Promise<string> {
+  const { html, blobs } = await buildPreview(p);
+  const urls = new Map(Object.entries(blobs).map(([h, b]) => [h, URL.createObjectURL(b)]));
+  return html.replace(/data-dtc="([0-9a-f]+)" data-attr="(src|href)"/g, (_, h, a) => `${a}="${urls.get(h) ?? ''}"`);
 }
 
 /** Full export: processes images, hashes file names, renders every file. */
