@@ -3,7 +3,7 @@ import type { ImageRef, Page, Project, Variant } from '../types';
 import { VARIANTS, currentRevision, revisionNumber } from '../types';
 import { processImage } from '../lib/pipeline';
 import { db } from '../lib/db';
-import { sha256 } from '../lib/util';
+import { esc, sha256 } from '../lib/util';
 import { computeCuts } from './layout';
 import type { Mode, PageOut, Site, VariantOut } from './render';
 import { hostFiles, renderMultiPage, renderSinglePage, siteCss, siteJs, siteJsConfig } from './render';
@@ -93,8 +93,11 @@ const PREVIEW_LOADER = `addEventListener('message',function(e){var b=e.data&&e.d
 /** Preview as a standalone page with real blob URLs, for opening in a new tab. */
 export async function buildPreviewPage(p: Project): Promise<string> {
   const { html, blobs } = await buildPreview(p);
-  const urls = new Map(Object.entries(blobs).map(([h, b]) => [h, URL.createObjectURL(b)]));
-  return html.replace(/data-dtc="([0-9a-f]+)" data-attr="(src|href)"/g, (_, h, a) => `${a}="${urls.get(h) ?? ''}"`);
+  // Inline images as data URLs and run the page in a sandboxed frame, so the
+  // tab cannot touch the app's origin (it shares it, being a blob: URL).
+  const data = new Map(await Promise.all(Object.entries(blobs).map(async ([h, b]) => [h, await toDataUrl(b)] as const)));
+  const inner = html.replace(/data-dtc="([0-9a-f]+)" data-attr="(src|href)"/g, (_, h, a) => `${a}="${data.get(h) ?? ''}"`);
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(p.name)}</title><style>html,body,iframe{margin:0;border:0;width:100%;height:100%;display:block}</style></head><body><iframe sandbox="allow-scripts" srcdoc="${esc(inner)}"></iframe></body></html>`;
 }
 
 /** Full export: processes images, hashes file names, renders every file. */
