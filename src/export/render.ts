@@ -255,14 +255,14 @@ const gate=d.getElementById('dtc-gate');
 if(gate){const f=gate.querySelector('form');f.onsubmit=async e=>{e.preventDefault();const v=f.querySelector('input').value;const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(v));const h=[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('');if(h===C.pw){try{sessionStorage.setItem('dtc-ok',h)}catch(_){}R.classList.remove('locked')}else{f.querySelector('p').hidden=false}}}
 function idx(){return seq.findIndex(p=>p.s===cur)}
 function pager(){if(!nav)return;const i=idx();const set=(sel,p)=>{const a=nav.querySelector(sel);if(!a)return;if(p){a.href=p.h;a.title=p.t;a.removeAttribute('aria-disabled')}else{a.removeAttribute('href');a.setAttribute('aria-disabled','true')}};set('[data-prev]',i>0?seq[i-1]:null);set('[data-next]',i<0?seq[0]:seq[i+1]);const c=nav.querySelector('[data-count]');if(c)c.textContent=i<0?'':(i+1)+' / '+seq.length}
-function show(slug,animate){const pg=d.querySelector('.pg[data-page="'+CSS.escape(slug||'')+'"]')||d.querySelector('.pg[data-page="'+CSS.escape(C.home)+'"]')||d.querySelector('.pg');if(!pg)return;
+function show(slug,animate,notify){if(notify===undefined)notify=animate;const pg=d.querySelector('.pg[data-page="'+CSS.escape(slug||'')+'"]')||d.querySelector('.pg[data-page="'+CSS.escape(C.home)+'"]')||d.querySelector('.pg');if(!pg)return;
 const run=()=>{d.querySelectorAll('.pg').forEach(s=>s.hidden=s!==pg);cur=pg.dataset.page;const p=C.pages.find(p=>p.s===cur);d.title=p?p.t:C.ot;
 if(nav)nav.querySelectorAll('.menu a,[data-ov]').forEach(a=>a.getAttribute('href')==='#/'+cur?a.setAttribute('aria-current','page'):a.removeAttribute('aria-current'));
-scrollTo(0,0);pager();try{if(parent!==window)parent.postMessage({dtcPage:cur},'*')}catch(_){}};
+scrollTo(0,0);pager();if(notify)try{if(parent!==window)parent.postMessage({dtcPage:cur},'*')}catch(_){}};
 if(animate&&d.startViewTransition&&C.tr!=='none'&&!reduce)d.startViewTransition(run);else run()}
 function go(p){if(!p)return;if(C.spa){try{history.pushState(null,'',p.h)}catch(_){}show(p.s,true)}else location.href=p.h}
 if(C.spa){d.addEventListener('click',e=>{const a=e.target.closest('a[href^="#/"]');if(!a)return;e.preventDefault();const s=a.getAttribute('href').slice(2);try{history.pushState(null,'','#/'+s)}catch(_){}show(s,true)});
-addEventListener('popstate',()=>show(location.hash.slice(2)));addEventListener('message',e=>{if(e.data&&e.data.dtcGo)show(e.data.dtcGo)});show(location.hash.slice(2)||C.home)}else pager();
+addEventListener('popstate',()=>show(location.hash.slice(2),false,true));addEventListener('message',e=>{if(e.data&&e.data.dtcGo)show(e.data.dtcGo)});show(location.hash.slice(2)||C.home)}else pager();
 if(nav){const b=nav.querySelector('.burger');b.onclick=()=>{const o=nav.classList.toggle('open');b.setAttribute('aria-expanded',o)};nav.addEventListener('click',e=>{if(e.target.closest('.menu a')){nav.classList.remove('open');b.setAttribute('aria-expanded','false')}})}
 const tt=d.querySelector('.totop');if(tt)tt.onclick=e=>{e.preventDefault();scrollTo({top:0,behavior:reduce?'auto':'smooth'})};
 let ly=scrollY;addEventListener('scroll',()=>{const y=scrollY;if(nav&&C.ah)nav.classList.toggle('hide',y>ly&&y>120&&!nav.matches(':hover,:focus-within')&&!nav.classList.contains('open'));if(tt)tt.classList.toggle('show',y>600);ly=y},{passive:true});

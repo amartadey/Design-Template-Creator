@@ -50,7 +50,11 @@ function Preview() {
   const shown = useRef<string | null>(null);
 
   useEffect(() => {
-    const t = setTimeout(() => buildPreview(project).then(setPreview), 250);
+    const t = setTimeout(() => {
+      // Reload on the page being edited, not the homepage.
+      const start = project.pages.find((pg) => pg.id === useStore.getState().pageId)?.slug;
+      buildPreview(project, start).then(setPreview);
+    }, 250);
     return () => clearTimeout(t);
   }, [project]);
 

@@ -58,7 +58,7 @@ function variantShell(pg: Page, v: Variant, ref: ImageRef): VariantOut {
  * Images are referenced as `data-dtc="<hash>"`; the sandboxed preview frame receives the
  * blobs by postMessage (see PREVIEW_LOADER) because it cannot read the app's blob URLs.
  */
-export async function buildPreview(p: Project): Promise<{ html: string; blobs: Record<string, Blob> }> {
+export async function buildPreview(p: Project, startSlug?: string): Promise<{ html: string; blobs: Record<string, Blob> }> {
   const hashes = new Set<string>();
   for (const pg of p.pages) for (const r of Object.values(currentRevision(pg)?.images ?? {})) if (r) hashes.add(r.hash);
   if (p.logo) hashes.add(p.logo.hash);
@@ -83,7 +83,7 @@ export async function buildPreview(p: Project): Promise<{ html: string; blobs: R
   // Password gate stays off in the editor preview.
   const html = renderSinglePage(site, {
     css: `<style>${siteCss(p.settings)}</style>`,
-    js: `<script>${PREVIEW_LOADER}</script><script>${siteJs(siteJsConfig(site))}</script>`,
+    js: `<script>${PREVIEW_LOADER}</script><script>${siteJs({ ...siteJsConfig(site), home: startSlug ?? siteJsConfig(site).home })}</script>`,
   }).replace(/(src|href)="dtc:([0-9a-f]+)"/g, 'data-dtc="$2" data-attr="$1"');
   return { html, blobs };
 }
